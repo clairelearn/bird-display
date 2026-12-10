@@ -28,6 +28,8 @@ PLACE = "Bedminster"
 LAT, LON = 51.44, -2.60
 DAY_ENDS = time(20, 0)
 MIN_CONFIDENCE = 0.7
+RARE_CONFIDENCE = 0.9           # birds seldom heard here need to be this sure, to weed out mishearings
+RARE_BELOW = 10                 # "seldom" = fewer than this many detections in the last 30 days
 CLEAR_CONFIDENCE = 0.8          # clips must be at least this sure to be drawn
 CLIPS_PER_BIRD = 4              # recordings to compare per bird
 HOW_MANY = 3
@@ -138,9 +140,14 @@ def clarity(audio, rate, start_s, end_s):
 
 
 def month_counts():
-    data = ask("""{ station(id: "%s") { topSpecies(period: {count: 30, unit: "day"}) {
+    data = ask("""{ station(id: "%s") { topSpecies(limit: 100, period: {count: 30, unit: "day"}) {
         count species { commonName } } } }""" % STATION_ID)
     return {e["species"]["commonName"]: e["count"] for e in data["station"]["topSpecies"]}
+
+
+def trusted(name, confidence, month):
+    """Common birds pass at MIN_CONFIDENCE; rarely heard ones need RARE_CONFIDENCE."""
+    return month.get(name, 0) >= RARE_BELOW or confidence >= RARE_CONFIDENCE
 
 
 def best_clip(dets, name):
@@ -165,10 +172,11 @@ def best_clip(dets, name):
 
 
 def real_data(day):
-    dets = todays_detections(day)
+    month = month_counts()
+    dets = [d for d in todays_detections(day)
+            if trusted(d["species"]["commonName"], d["confidence"], month)]
     set_at = sunset(day)
     counts = Counter(d["species"]["commonName"] for d in dets)
-    month = month_counts()
 
     clips = {}
     def clip_for(name):
