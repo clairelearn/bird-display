@@ -28,7 +28,7 @@ PLACE = "Bedminster"
 LAT, LON = 51.44, -2.60
 DAY_ENDS = time(20, 0)
 MIN_CONFIDENCE = 0.7
-RARE_CONFIDENCE = 0.9           # birds seldom heard here need to be this sure, to weed out mishearings
+RARE_CONFIDENCE = 0.95          # birds seldom heard here need to be this sure, to weed out mishearings
 RARE_BELOW = 10                 # "seldom" = fewer than this many detections in the last 30 days
 CLEAR_CONFIDENCE = 0.8          # clips must be at least this sure to be drawn
 CLIPS_PER_BIRD = 4              # recordings to compare per bird

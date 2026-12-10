@@ -23,7 +23,7 @@ PLACE = "Bedminster"
 LAT, LON = 51.44, -2.60
 MORNING_ENDS = time(8, 0)
 MIN_CONFIDENCE = 0.7
-RARE_CONFIDENCE = 0.9           # birds seldom heard here need to be this sure, to weed out mishearings
+RARE_CONFIDENCE = 0.95          # birds seldom heard here need to be this sure, to weed out mishearings
 RARE_BELOW = 10                 # "seldom" = fewer than this many detections in the last 30 days
 MAX_CHORUS = 8                  # birds on the arc after first light
 MAX_NIGHT = 4                   # birds in the night sky
