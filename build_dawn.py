@@ -396,6 +396,28 @@ def render(rep):
         bx, by = pt(angle(t), R)
         svg.append(bird_shape(bx, by, PAPER))
 
+    # first light and sunrise: small markers on the arc, labelled beside them
+    def marker(a, label, filled):
+        x, y = pt(a, R)
+        fill = RED if filled else PAPER
+        labels.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="{fill}" stroke="{INK}" stroke-width="2"/>')
+        w = text_width(label, 13)
+        ix, iy = pt(a, R - 26)
+        for lx, ly, anchor in ((x + 12, y + 20, "start"), (ix, iy, "middle"), (x + 12, y - 12, "start"),
+                               (x - 12, y + 20, "end"), (x - 12, y - 12, "end"), (ix, iy + 18, "middle")):
+            x0 = lx if anchor == "start" else lx - w / 2 if anchor == "middle" else lx - w
+            box = (x0 - 4, ly - 12, x0 + w + 4, ly + 6)
+            list_zone = (LIST_X - 4, LIST_TOP - 18, LIST_RIGHT, WAVES_TOP)   # may be needed for the numbered list
+            if not overlaps(box, placed + [list_zone]) and in_page(box) and not in_night_sky(box):
+                placed.append(box)
+                labels.append(f'<text x="{lx:.1f}" y="{ly+2:.1f}" font-size="13" font-style="italic" text-anchor="{anchor}" fill="{INK}">{label}</text>')
+                return
+
+    marker(100, f"first light {fl:%-H:%M}", False)
+    sa = angle(sr)
+    if sa >= 0:
+        marker(sa, f"sunrise {sr:%-H:%M}", True)
+
     # ---- chorus birds: labels beside the birds if they all fit cleanly, otherwise a numbered list ----
     chorus_pts = []
     for t, sp in rep["chorus"]:
@@ -467,57 +489,67 @@ def render(rep):
         # a paper panel behind the list so late birds or the arc never show through it
         labels.insert(list_start, f'<rect x="{list_box[0]}" y="{list_box[1]}" width="{list_box[2]-list_box[0]}" height="{list_box[3]-list_box[1]}" fill="{PAPER}"/>')
 
-        # numbered badges near each bird: just outside the arc, further out or just inside if they'd bump
-        badges = []
-        birds = [(bx - 17, by - 13, bx + 17, by + 5) for t, sp, a, bx, by in chorus_pts]
+        # numbered badges near each bird: straight out from it if there's room, otherwise the nearest
+        # free spot, joined to its bird by a short line that doesn't cross other birds, badges or lines
+        def crosses(p1, p2, q1, q2):
+            def side(a, b, c):
+                return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            return (side(p1, p2, q1) * side(p1, p2, q2) < 0) and (side(q1, q2, p1) * side(q1, q2, p2) < 0)
+
+        def line_hits_box(p1, p2, box):
+            for k in range(1, 20):
+                x = p1[0] + (p2[0] - p1[0]) * k / 20
+                y = p1[1] + (p2[1] - p1[1]) * k / 20
+                if box[0] <= x <= box[2] and box[1] <= y <= box[3]:
+                    return True
+            return False
+
+        bird_boxes = [(bx - 17, by - 13, bx + 17, by + 5) for t, sp, a, bx, by in chorus_pts]
+        markers = [pt(100, R)] + ([pt(angle(sr), R)] if angle(sr) >= 0 else [])
+        marker_boxes = [(mx - 10, my - 10, mx + 10, my + 10) for mx, my in markers]
+        badges, leads = [], []
         for i, (t, sp, a, bx, by) in enumerate(shown, start=1):
-            spot = None
-            # nearest free spot: straight out from the bird first, then fanned to either side
-            tries = sorted(((rr, da) for rr in (R + 22, R + 44, R - 24, R + 66, R - 46)
-                            for da in (0, -7, 7, -14, 14, -21, 21, -28, 28)),
-                           key=lambda c: abs(c[0] - (R + 22)) / 22 + abs(c[1]) / 7)
-            for rr, da in tries:
-                x, y = pt(a + da, rr)
-                b = (x - 11, y - 11, x + 11, y + 11)
-                if (all(math.hypot(x - ox, y - oy) >= 22 for ox, oy in badges)
-                        and in_page(b) and not overlaps(b, placed + birds)):
-                    spot = (x, y, rr if da == 0 else -rr)
-                    break
-            if spot is None:   # last resort: first spot on the page clear of other badges
-                for rr in range(R + 22, R + 200, 10):
+            others = [b for j, b in enumerate(bird_boxes) if j != i - 1] + marker_boxes
+            home = (bx, by - 4)
+            best = None
+            for rr in (R + 22, R + 40, R + 58, R - 26, R - 44, R + 76):
+                for da in (0, -6, 6, -12, 12, -18, 18, -24, 24):
+                    x, y = pt(a + da, rr)
+                    b = (x - 11, y - 11, x + 11, y + 11)
+                    if not in_page(b) or overlaps(b, placed + others):
+                        continue
+                    if any(math.hypot(x - ox, y - oy) < 23 for ox, oy in badges):
+                        continue
+                    straight = rr == R + 22 and da == 0
+                    bad = 0
+                    if not straight:
+                        # brushing past a bunched-up neighbour is fine; crossing labels, badges or lines is not
+                        bad += 0.2 * sum(line_hits_box(home, (x, y), ob) for ob in others)
+                        bad += sum(line_hits_box(home, (x, y), ob) for ob in placed[3:] + [
+                            (ox - 10, oy - 10, ox + 10, oy + 10) for ox, oy in badges])
+                        bad += sum(crosses(home, (x, y), l1, l2) for l1, l2 in leads)
+                    cost = bad * 10 + math.hypot(x - bx, y - by) / 10 + abs(da) / 12
+                    if best is None or cost < best[0]:
+                        best = (cost, x, y, straight)
+            if best is None:   # last resort: straight out, clear of other badges
+                rr = R + 22
+                x, y = pt(a, rr)
+                while any(math.hypot(x - ox, y - oy) < 23 for ox, oy in badges) and rr < R + 200:
+                    rr += 10
                     x, y = pt(a, rr)
-                    if all(math.hypot(x - ox, y - oy) >= 22 for ox, oy in badges):
-                        spot = (x, y, rr)
-                        break
-            x, y, rr = spot or (*pt(a, R + 22), R + 22)
+                best = (0, x, y, rr == R + 22)
+            _, x, y, straight = best
             badges.append((x, y))
             placed.append((x - 11, y - 11, x + 11, y + 11))
-            if rr != R + 22:
-                lx0, ly0 = pt(a, R + 8 if abs(rr) > R else R - 8)
-                labels.append(f'<line x1="{lx0:.1f}" y1="{ly0:.1f}" x2="{x:.1f}" y2="{y:.1f}" stroke="{INK}" stroke-width="1"/>')
+            if not straight:
+                d = math.hypot(x - home[0], y - home[1]) or 1
+                ux, uy = (x - home[0]) / d, (y - home[1]) / d
+                x1, y1 = home[0] + ux * 7, home[1] + uy * 7
+                x2, y2 = x - ux * 10, y - uy * 10
+                leads.append(((home[0], home[1]), (x, y)))
+                labels.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{INK}" stroke-width="1"/>')
             labels.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="10" fill="{INK}"/>')
             labels.append(f'<text x="{x:.1f}" y="{y+4.5:.1f}" font-size="12" font-weight="700" text-anchor="middle" fill="{PAPER}">{i}</text>')
-
-    # first light and sunrise: small markers on the arc, labelled beside them
-    def marker(a, label, filled):
-        x, y = pt(a, R)
-        fill = RED if filled else PAPER
-        labels.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="{fill}" stroke="{INK}" stroke-width="2"/>')
-        w = text_width(label, 13)
-        ix, iy = pt(a, R - 26)
-        for lx, ly, anchor in ((x + 12, y + 20, "start"), (ix, iy, "middle"), (x + 12, y - 12, "start"),
-                               (x - 12, y + 20, "end"), (x - 12, y - 12, "end"), (ix, iy + 18, "middle")):
-            x0 = lx if anchor == "start" else lx - w / 2 if anchor == "middle" else lx - w
-            box = (x0 - 4, ly - 12, x0 + w + 4, ly + 6)
-            if not overlaps(box, placed) and in_page(box) and not in_night_sky(box):
-                placed.append(box)
-                labels.append(f'<text x="{lx:.1f}" y="{ly+2:.1f}" font-size="13" font-style="italic" text-anchor="{anchor}" fill="{INK}">{label}</text>')
-                return
-
-    marker(100, f"first light {fl:%-H:%M}", False)
-    sa = angle(sr)
-    if sa >= 0:
-        marker(sa, f"sunrise {sr:%-H:%M}", True)
 
     if not rep["chorus"]:
         quiet = f"no song before {MORNING_ENDS:%-H}am"
