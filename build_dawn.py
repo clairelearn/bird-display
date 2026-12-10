@@ -7,9 +7,12 @@ report as index.html (800x480) for the e-paper display.
   python3 build_dawn.py                 today's real data
   python3 build_dawn.py --date 2026-09-30
   python3 build_dawn.py --demo          made-up busy May morning, for testing layout
+
+Needs:  python3 -m pip install pillow   (measures text with the fonts in fonts/ so labels fit)
 """
 import json
 import math
+import pathlib
 import sys
 import urllib.request
 from collections import Counter, defaultdict
@@ -187,22 +190,111 @@ def bird_shape(x, y, col):
             f'Q{x+6:.1f} {y-6:.1f} {x:.1f} {y+3:.1f} Q{x-6:.1f} {y-6:.1f} {x-16:.1f} {y-6:.1f} Z" fill="{col}"/>')
 
 
-def text_width(s, size=15):
-    return len(s) * size * 0.56
+FONT_DIR = pathlib.Path(__file__).resolve().parent / "fonts"
+FONT_FILES = {"sans": "WorkSans-Variable.ttf", "serif": "ShipporiMincho-ExtraBold-latin.ttf",
+              "mono": "SpaceMono-Regular.ttf", "mono-bold": "SpaceMono-Bold.ttf"}
+_fonts = {}
+
+
+def text_width(s, size=15, weight=400, family="sans", spacing=0):
+    """Width in px of text as the browser draws it, measured with the same fonts
+    (in fonts/). Falls back to a cautious guess if Pillow or a font is missing."""
+    key = (family, size, weight)
+    if key not in _fonts:
+        try:
+            from PIL import ImageFont
+            f = ImageFont.truetype(str(FONT_DIR / FONT_FILES[family]), size)
+            if family == "sans":
+                f.set_variation_by_axes([weight])
+            _fonts[key] = f
+        except Exception:
+            _fonts[key] = None
+    f = _fonts[key]
+    w = f.getlength(s) if f else len(s) * size * 0.62
+    return w + spacing * len(s)
+
+
+def fit_text(s, max_w, size, weight=400, family="sans"):
+    """Shorten s with an ellipsis until it fits max_w."""
+    if text_width(s, size, weight, family) <= max_w:
+        return s
+    while len(s) > 1 and text_width(s + "…", size, weight, family) > max_w:
+        s = s[:-1]
+    return s.rstrip() + "…"
 
 
 def overlaps(b, boxes):
     return any(not (b[2] < o[0] or b[0] > o[2] or b[3] < o[1] or b[1] > o[3]) for o in boxes)
 
 
+SKY_BOTTOM = CY - 18                        # keep sky labels clear of the waves
+
+
 def in_night_sky(b):
     for x, y in ((b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])):
         dx, dy = x - CX, CY - y
-        if dy <= 4 or math.hypot(dx, dy) > RS - 6:
+        if y > SKY_BOTTOM or math.hypot(dx, dy) > RS - 6:
             return False
         if math.degrees(math.atan2(dy, dx)) < 101:
             return False
     return True
+
+
+# Fixed areas, in SVG coordinates (the page is 800x480 with a 3px border, so subtract 3).
+TITLE_BOX = (560, 14, 780, 156)             # "Dawn chorus" box, measured in the browser, plus a margin
+WAVES_TOP = 318
+LIST_X, LIST_TOP, LIST_STEP = 616, 176, 19  # numbered running order under the title box
+LIST_RIGHT = 789
+NIGHT_STRIP = (32, SKY_BOTTOM - 20, 262, SKY_BOTTOM + 2)   # "also in the night" line, low in the sky
+STATS_WIDTH = 754                           # inner width of the bottom stats row
+
+
+def in_page(b):
+    return b[0] >= 10 and b[2] <= 784 and b[1] >= 10 and b[3] <= WAVES_TOP - 2
+
+
+def stats_row(rep):
+    """The boxes along the bottom. Tries the full wording at the largest size that fits
+    one line, then trims (fewer birds, shorter lists) and shrinks until it does."""
+    serif = "font-family: 'Shippori Mincho', Georgia, serif; font-weight: 800;"
+    small = "font-size: 11px; letter-spacing: 0.14em;"
+
+    def items(level):
+        out = []
+        if rep["early"]:
+            t, s = rep["early"]
+            out.append(("EARLY BIRD", f"{short_name(s)} {t:%H:%M}", INK))
+        else:
+            out.append(("EARLY BIRD", "Still quiet", INK))
+        if rep["top"]:
+            k = (3, 2, 1)[level]
+            out.append(("MOST BIRDS", " · ".join(f"{short_name(s)} {n}" for s, n in rep["top"][:k]), INK))
+        if rep["new"]:
+            names = [short_name(s) for s in rep["new"]]
+            k = (2, 1, 0)[level]
+            if k:
+                text = ", ".join(names[:k]) + (f" +{len(names) - k}" if len(names) > k else "")
+            else:
+                text = f"{len(names)} bird{'s' if len(names) != 1 else ''}"
+            out.append(("NEW THIS MONTH", text, GREEN))
+        return out
+
+    def width(its, size):
+        gaps = 12 * (len(its) - 1)
+        return gaps + sum(max(text_width(v, size, family="serif"), text_width(l, 11, spacing=1.54)) + 30
+                          for l, v, _ in its)
+
+    tries = [(0, 18), (0, 16), (1, 18), (1, 16), (0, 14), (1, 14), (2, 16), (2, 14)]
+    level, size, wrap = 2, 14, True
+    for lv, sz in tries:
+        if width(items(lv), sz) <= STATS_WIDTH:
+            level, size, wrap = lv, sz, False
+            break
+    box = f"background: {PAPER}; border: 2px solid {INK}; padding: 6px 12px; display: flex; flex-direction: column; flex: 0 1 auto; min-width: 0;"
+    value = "white-space: normal;" if wrap else "white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+    return [f'<div style="{box}"><span style="{small} white-space: nowrap;">{label}</span>'
+            f'<span style="{serif} font-size: {size}px; line-height: 1.25; color: {col}; {value}">{escape(text)}</span></div>'
+            for label, text, col in items(level)]
 
 
 def render(rep):
@@ -217,9 +309,9 @@ def render(rep):
         return 100 - ((m - fl_min) / (end_min - fl_min)) * 100
 
     svg, labels = [], []
-    placed = [(582, 18, 790, 122),        # title box
-              (0, 318, 800, 480),         # waves and stats
-              (CX - 96, CY - 96, CX + 96, CY)]  # sun
+    placed = [TITLE_BOX,
+              (0, WAVES_TOP, 800, 480),            # waves and stats
+              (CX - 96, CY - 96, CX + 96, CY)]     # sun
 
     # night sky with dotted stripes
     svg.append(f'<path d="{sector(180, 100, RS)}" fill="{BLUE}"/>')
@@ -229,51 +321,82 @@ def render(rep):
     svg.append(f'<path d="{arc(180, 0, R)}" fill="none" stroke="{INK}" stroke-width="2" stroke-dasharray="1 7" stroke-linecap="round"/>')
 
     new = set(rep["new"])
-    early_name = rep["early"][1] if rep["early"] else None
 
-    def place_label(bx, by, name, when, note, candidates, fits, fg, notecol, backing=None):
-        full, short = f"{name} {when}", name
-        for text in (full, short):
-            for (tx, ty, anchor, lead) in candidates:
-                w = text_width(text) + 4
-                h = 34 if note else 19
-                x0 = tx if anchor == "start" else tx - w
-                box = (x0 - 4, ty - 15, x0 + w + 4, ty - 15 + h)
-                if fits(box) and not overlaps(box, placed):
-                    placed.append(box)
-                    if lead:
-                        labels.append(f'<line x1="{bx:.1f}" y1="{by:.1f}" x2="{tx:.1f}" y2="{ty-5:.1f}" stroke="{fg}" stroke-width="1"/>')
-                    if backing:
-                        labels.append(f'<rect x="{box[0]:.1f}" y="{box[1]:.1f}" width="{box[2]-box[0]:.1f}" height="{h}" rx="3" fill="{backing}"/>')
-                    nm = escape(name)
-                    rest = text[len(name):]
-                    labels.append(f'<text x="{tx:.1f}" y="{ty:.1f}" font-size="15" text-anchor="{anchor}" fill="{fg}"><tspan font-weight="700">{nm}</tspan>{escape(rest)}</text>')
-                    if note:
-                        labels.append(f'<text x="{tx:.1f}" y="{ty+16:.1f}" font-size="12" font-style="italic" text-anchor="{anchor}" fill="{notecol}">{note}</text>')
-                    return
-        # nowhere clean: squeeze the name in at the first spot
-        tx, ty, anchor, _ = candidates[0]
-        labels.append(f'<text x="{tx:.1f}" y="{ty:.1f}" font-size="13" font-weight="700" text-anchor="{anchor}" fill="{fg}">{escape(name)}</text>')
+    def label_box(text, name, tx, ty, anchor, note, size=15):
+        w = text_width(name, size, 700) + text_width(text[len(name):], size) + 2
+        if note:
+            w = max(w, text_width(note, 12))
+        h = 34 if note else 19
+        x0 = tx if anchor == "start" else tx - w
+        return (x0 - 4, ty - 15, x0 + w + 4, ty - 15 + h)
 
-    def in_page(b):
-        return b[0] >= 10 and b[2] <= 790 and b[1] >= 10 and b[3] <= 316
-
-    # night birds
-    if rep["night"]:
+    # ---- night birds: label beside the bird if there's a clean spot in the sky,
+    #      otherwise name it on one line low in the sky ----
+    def place_night(boxes):
+        out, missed = [], []
         for t, s, n in rep["night"]:
             a = angle(t); bx, by = pt(a, R)
-            svg.append(bird_shape(bx, by, PAPER))
             name = short_name(s) + (f" ×{n}" if n > 1 else "")
-            cands = [(bx + 14, by + 20, "start", False), (bx - 14, by + 20, "end", False),
-                     (bx + 14, by - 12, "start", False), (bx - 14, by - 12, "end", False),
-                     (bx + 14, by + 44, "start", True), (bx - 14, by + 44, "end", True)]
-            place_label(bx, by, name, f"{t:%H:%M}", "new this month" if s in new else "",
-                        cands, in_night_sky, PAPER, YELLOW, backing=BLUE)
-    else:
+            note = "new this month" if s in new else ""
+            cands = []
+            for dist in (0, 24):
+                for dy in (20, -12):
+                    for side in (1, -1):
+                        cands.append((bx + side * 14, by + dy + (dist if dy > 0 else -dist), "start" if side > 0 else "end", dist > 0))
+            done = False
+            for text in (f"{name} {t:%H:%M}", name):
+                for tx, ty, anchor, lead in cands:
+                    box = label_box(text, name, tx, ty, anchor, note)
+                    if in_night_sky(box) and not overlaps(box, boxes):
+                        boxes.append(box)
+                        out.append((bx, by, tx, ty, anchor, lead, text, name, note, box))
+                        done = True
+                        break
+                if done:
+                    break
+            if not done:
+                missed.append(name)
+        return out, missed
+
+    night_out, night_missed = place_night(list(placed))
+    if night_missed:
+        # try again with the low strip kept free for the names that don't fit
+        night_out, night_missed = place_night(list(placed) + [NIGHT_STRIP])
+        placed.append(NIGHT_STRIP)
+    for bx, by, tx, ty, anchor, lead, text, name, note, box in night_out:
+        placed.append(box)
+        if lead:
+            labels.append(f'<line x1="{bx:.1f}" y1="{by:.1f}" x2="{tx:.1f}" y2="{ty-5:.1f}" stroke="{PAPER}" stroke-width="1"/>')
+        labels.append(f'<rect x="{box[0]:.1f}" y="{box[1]:.1f}" width="{box[2]-box[0]:.1f}" height="{box[3]-box[1]:.1f}" rx="3" fill="{BLUE}"/>')
+        labels.append(f'<text x="{tx:.1f}" y="{ty:.1f}" font-size="15" text-anchor="{anchor}" fill="{PAPER}"><tspan font-weight="700">{escape(name)}</tspan>{escape(text[len(name):])}</text>')
+        if note:
+            labels.append(f'<text x="{tx:.1f}" y="{ty+16:.1f}" font-size="12" font-style="italic" text-anchor="{anchor}" fill="{YELLOW}">{note}</text>')
+    if night_missed:
+        sx0, sy0, sx1, sy1 = NIGHT_STRIP
+        room = sx1 - sx0 - 8
+        lead = "also "
+        shown = []
+        for i, nm in enumerate(night_missed):
+            rest = len(night_missed) - i - 1
+            trial = " · ".join(shown + [nm]) + (f" +{rest}" if rest else "")
+            if text_width(lead, 13) + text_width(trial, 13, 700) > room:
+                break
+            shown.append(nm)
+        more = len(night_missed) - len(shown)
+        body = " · ".join(shown) + (f" +{more}" if more else "")
+        if not shown:
+            body = f"{len(night_missed)} more birds"
+        w = text_width(lead, 13) + text_width(body, 13, 700)
+        labels.append(f'<rect x="{sx0:.1f}" y="{sy1 - 20:.1f}" width="{w + 8:.1f}" height="19" rx="3" fill="{BLUE}"/>')
+        labels.append(f'<text x="{sx0 + 4}" y="{sy1 - 6}" font-size="13" fill="{PAPER}"><tspan font-style="italic">{lead}</tspan><tspan font-weight="700">{escape(body)}</tspan></text>')
+    if not rep["night"]:
         qx, qy = pt(140, R * 0.62)
         labels.append(f'<text x="{qx:.1f}" y="{qy:.1f}" font-size="17" font-style="italic" text-anchor="middle" fill="{PAPER}">a quiet night</text>')
+    for t, s, n in rep["night"]:
+        bx, by = pt(angle(t), R)
+        svg.append(bird_shape(bx, by, PAPER))
 
-    # chorus birds: labels beside the birds if they fit cleanly, otherwise a numbered list
+    # ---- chorus birds: labels beside the birds if they all fit cleanly, otherwise a numbered list ----
     chorus_pts = []
     for t, sp in rep["chorus"]:
         a = angle(t); bx, by = pt(a, R)
@@ -288,10 +411,8 @@ def render(rep):
                 x, y = pt(a, R + 12); tx, ty, anchor = x - 20, y - 6, "end"
             else:
                 (tx, ty), anchor = pt(a, R + 30), "start"
-            text = f"{short_name(sp)} {t:%H:%M}"
-            w = text_width(text) + 4; h = 34 if note else 19
-            x0 = tx if anchor == "start" else tx - w
-            box = (x0 - 4, ty - 15, x0 + w + 4, ty - 15 + h)
+            name = short_name(sp)
+            box = label_box(f"{name} {t:%H:%M}", name, tx, ty, anchor, note)
             if not in_page(box) or overlaps(box, trial):
                 return None
             trial.append(box)
@@ -302,52 +423,93 @@ def render(rep):
     for t, sp, a, bx, by in chorus_pts:
         svg.append(bird_shape(bx, by, INK))
 
+    extra = rep["chorus_extra"]
     if floating is not None:
         for tx, ty, anchor, sp, t, note, box in floating:
             placed.append(box)
             labels.append(f'<text x="{tx:.1f}" y="{ty:.1f}" font-size="15" text-anchor="{anchor}" fill="{INK}"><tspan font-weight="700">{escape(short_name(sp))}</tspan> {t:%H:%M}</text>')
             if note:
-                labels.append(f'<text x="{tx:.1f}" y="{ty+16:.1f}" font-size="12" font-style="italic" text-anchor="{anchor}" fill="{INK if note == "early bird" else GREEN}">{note}</text>')
+                labels.append(f'<text x="{tx:.1f}" y="{ty+16:.1f}" font-size="12" font-style="italic" text-anchor="{anchor}" fill="{GREEN}">{note}</text>')
+        if extra:
+            mx, my = CX + R + 16, CY - 26
+            box = (mx - 4, my - 15, mx + text_width(f"+{extra} more", 15, 700) + 4, my + 4)
+            if overlaps(box, placed) or not in_page(box):
+                mx, my = 640, 300
+            labels.append(f'<text x="{mx}" y="{my}" font-size="15" font-weight="700" fill="{INK}">+{extra} more</text>')
     elif chorus_pts:
-        # numbered badges just outside the arc, nudged outward when they bump
+        # the running order list under the title box; as many rows as fit above the waves
+        rows = int((WAVES_TOP - 8 - LIST_TOP) / LIST_STEP) + 1
+        shown = chorus_pts
+        if len(chorus_pts) + (1 if extra else 0) > rows:
+            shown = chorus_pts[:rows - 1]
+            extra += len(chorus_pts) - len(shown)
+        elif extra:
+            shown = chorus_pts
+        ly = LIST_TOP - LIST_STEP
+        list_start = len(labels)
+        for i, (t, sp, a, bx, by) in enumerate(shown, start=1):
+            ly += LIST_STEP
+            col = GREEN if sp in new else INK
+            room = LIST_RIGHT - (LIST_X + 24) - text_width(f"{t:%H:%M} ", 12)
+            size = 14
+            name = short_name(sp)
+            while size > 11 and text_width(name, size, 700) > room:
+                size -= 1
+            name = fit_text(name, room, size, 700)
+            labels.append(f'<circle cx="{LIST_X + 9}" cy="{ly-5}" r="9" fill="{INK}"/>')
+            labels.append(f'<text x="{LIST_X + 9}" y="{ly-1}" font-size="11" font-weight="700" text-anchor="middle" fill="{PAPER}">{i}</text>')
+            labels.append(f'<text x="{LIST_X + 24}" y="{ly}" font-size="{size}" fill="{col}"><tspan font-size="12" style="font-variant-numeric: tabular-nums">{t:%H:%M}</tspan> <tspan font-weight="700">{escape(name)}</tspan></text>')
+        if extra:
+            ly += LIST_STEP
+            labels.append(f'<text x="{LIST_X + 24}" y="{ly}" font-size="13" font-style="italic" fill="{INK}">+{extra} more after</text>')
+        list_box = (LIST_X - 4, LIST_TOP - 18, LIST_RIGHT, ly + 6)
+        placed.append(list_box)
+        # a paper panel behind the list so late birds or the arc never show through it
+        labels.insert(list_start, f'<rect x="{list_box[0]}" y="{list_box[1]}" width="{list_box[2]-list_box[0]}" height="{list_box[3]-list_box[1]}" fill="{PAPER}"/>')
+
+        # numbered badges near each bird: just outside the arc, further out or just inside if they'd bump
         badges = []
-        for i, (t, sp, a, bx, by) in enumerate(chorus_pts, start=1):
-            rr = R + 22
-            while True:
-                x, y = pt(a, rr)
-                if all(math.hypot(x - ox, y - oy) >= 21 for ox, oy in badges):
+        birds = [(bx - 17, by - 13, bx + 17, by + 5) for t, sp, a, bx, by in chorus_pts]
+        for i, (t, sp, a, bx, by) in enumerate(shown, start=1):
+            spot = None
+            # nearest free spot: straight out from the bird first, then fanned to either side
+            tries = sorted(((rr, da) for rr in (R + 22, R + 44, R - 24, R + 66, R - 46)
+                            for da in (0, -7, 7, -14, 14, -21, 21, -28, 28)),
+                           key=lambda c: abs(c[0] - (R + 22)) / 22 + abs(c[1]) / 7)
+            for rr, da in tries:
+                x, y = pt(a + da, rr)
+                b = (x - 11, y - 11, x + 11, y + 11)
+                if (all(math.hypot(x - ox, y - oy) >= 22 for ox, oy in badges)
+                        and in_page(b) and not overlaps(b, placed + birds)):
+                    spot = (x, y, rr if da == 0 else -rr)
                     break
-                rr += 20
+            if spot is None:   # last resort: first spot on the page clear of other badges
+                for rr in range(R + 22, R + 200, 10):
+                    x, y = pt(a, rr)
+                    if all(math.hypot(x - ox, y - oy) >= 22 for ox, oy in badges):
+                        spot = (x, y, rr)
+                        break
+            x, y, rr = spot or (*pt(a, R + 22), R + 22)
             badges.append((x, y))
             placed.append((x - 11, y - 11, x + 11, y + 11))
-            col = INK
-            if rr > R + 22:
-                lx0, ly0 = pt(a, R + 8)
+            if rr != R + 22:
+                lx0, ly0 = pt(a, R + 8 if abs(rr) > R else R - 8)
                 labels.append(f'<line x1="{lx0:.1f}" y1="{ly0:.1f}" x2="{x:.1f}" y2="{y:.1f}" stroke="{INK}" stroke-width="1"/>')
-            labels.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="10" fill="{col}"/>')
+            labels.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="10" fill="{INK}"/>')
             labels.append(f'<text x="{x:.1f}" y="{y+4.5:.1f}" font-size="12" font-weight="700" text-anchor="middle" fill="{PAPER}">{i}</text>')
-        # the running order list
-        ly = 140
-        labels.append(f'<text x="632" y="{ly}" font-size="11" letter-spacing="1.5" fill="{INK}">RUNNING ORDER</text>')
-        for i, (t, sp, a, bx, by) in enumerate(chorus_pts, start=1):
-            ly += 20
-            col = GREEN if sp in new else INK
-            labels.append(f'<circle cx="641" cy="{ly-5}" r="9" fill="{INK}"/>')
-            labels.append(f'<text x="641" y="{ly-1}" font-size="11" font-weight="700" text-anchor="middle" fill="{PAPER}">{i}</text>')
-            labels.append(f'<text x="656" y="{ly}" font-size="14" fill="{col}"><tspan font-family="Space Mono, monospace" font-size="12">{t:%H:%M}</tspan> <tspan font-weight="700">{escape(short_name(sp))}</tspan></text>')
-        if rep["chorus_extra"]:
-            ly += 20
-            labels.append(f'<text x="656" y="{ly}" font-size="13" font-style="italic" fill="{INK}">+{rep["chorus_extra"]} more after</text>')
-    # first light and sunrise: small markers on the arc, labelled just inside it
+
+    # first light and sunrise: small markers on the arc, labelled beside them
     def marker(a, label, filled):
         x, y = pt(a, R)
         fill = RED if filled else PAPER
         labels.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="{fill}" stroke="{INK}" stroke-width="2"/>')
         w = text_width(label, 13)
-        for lx, ly, anchor in ((x + 12, y + 20, "start"), (*pt(a, R - 26), "middle"), (x + 12, y - 12, "start")):
-            x0 = lx if anchor == "start" else lx - w / 2
+        ix, iy = pt(a, R - 26)
+        for lx, ly, anchor in ((x + 12, y + 20, "start"), (ix, iy, "middle"), (x + 12, y - 12, "start"),
+                               (x - 12, y + 20, "end"), (x - 12, y - 12, "end"), (ix, iy + 18, "middle")):
+            x0 = lx if anchor == "start" else lx - w / 2 if anchor == "middle" else lx - w
             box = (x0 - 4, ly - 12, x0 + w + 4, ly + 6)
-            if not overlaps(box, placed) and in_page(box):
+            if not overlaps(box, placed) and in_page(box) and not in_night_sky(box):
                 placed.append(box)
                 labels.append(f'<text x="{lx:.1f}" y="{ly+2:.1f}" font-size="13" font-style="italic" text-anchor="{anchor}" fill="{INK}">{label}</text>')
                 return
@@ -358,10 +520,15 @@ def render(rep):
         marker(sa, f"sunrise {sr:%-H:%M}", True)
 
     if not rep["chorus"]:
-        qx, qy = pt(45, R + 34)
-        labels.append(f'<text x="{qx:.1f}" y="{qy:.1f}" font-size="16" font-style="italic" fill="{INK}">no song before {MORNING_ENDS:%-H}am</text>')
-    if rep["chorus_extra"] and floating is not None:
-        labels.append(f'<text x="{CX+R+16}" y="{CY-26}" font-size="15" font-weight="700" fill="{INK}">+{rep["chorus_extra"]} more</text>')
+        quiet = f"no song before {MORNING_ENDS:%-H}am"
+        w = text_width(quiet, 16)
+        for a, rr in ((45, R + 34), (30, R + 30), (20, R + 30), (60, R - 50), (40, R - 60)):
+            qx, qy = pt(a, rr)
+            box = (qx - 4, qy - 14, qx + w + 4, qy + 6)
+            if in_page(box) and not overlaps(box, placed):
+                placed.append(box)
+                labels.append(f'<text x="{qx:.1f}" y="{qy:.1f}" font-size="16" font-style="italic" fill="{INK}">{quiet}</text>')
+                break
 
     # waves
     waves = []
@@ -373,22 +540,8 @@ def render(rep):
             x += 60
         waves.append(f'<path d="{d}L820 480 L0 480 Z" fill="{col}" stroke="{PAPER}" stroke-width="2.5" stroke-linejoin="round"/>')
 
-    # stats boxes
+    stats = stats_row(rep)
     serif = "font-family: 'Shippori Mincho', Georgia, serif; font-weight: 800;"
-    box = f"background: {PAPER}; border: 2px solid {INK}; padding: 6px 12px; display: flex; flex-direction: column; min-width: 0;"
-    small = "font-size: 11px; letter-spacing: 0.14em;"
-    stats = []
-    if rep["early"]:
-        t, s = rep["early"]
-        stats.append(f'<div style="{box}"><span style="{small}">EARLY BIRD</span><span style="{serif} font-size: 18px;">{escape(short_name(s))} {t:%H:%M}</span></div>')
-    else:
-        stats.append(f'<div style="{box}"><span style="{small}">EARLY BIRD</span><span style="{serif} font-size: 18px;">Still quiet</span></div>')
-    if rep["top"]:
-        tops = " · ".join(f"{escape(short_name(s))} {n}" for s, n in rep["top"])
-        stats.append(f'<div style="{box} flex-shrink: 1;"><span style="{small}">MOST BIRDS</span><span style="{serif} font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{tops}</span></div>')
-    if rep["new"]:
-        names = ", ".join(escape(short_name(s)) for s in rep["new"][:2]) + (f" +{len(rep['new'])-2}" if len(rep["new"]) > 2 else "")
-        stats.append(f'<div style="{box}"><span style="{small}">NEW THIS MONTH</span><span style="{serif} font-size: 18px; color: {GREEN}; white-space: nowrap;">{names}</span></div>')
 
     day = rep["day"]
     return f'''<!doctype html>

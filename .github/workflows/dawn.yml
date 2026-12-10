@@ -46,7 +46,9 @@ jobs:
         if: steps.pick.outputs.report == 'dawn'
         env:
           TZ: Europe/London
-        run: python build_dawn.py ${{ inputs.date && format('--date {0}', inputs.date) || '' }}
+        run: |
+          pip install pillow
+          python build_dawn.py ${{ inputs.date && format('--date {0}', inputs.date) || '' }}
 
       - name: Build today's voices
         if: steps.pick.outputs.report == 'evening'
@@ -55,6 +57,13 @@ jobs:
         run: |
           pip install numpy soundfile
           python build_evening.py ${{ inputs.date && format('--date {0}', inputs.date) || '' }}
+
+      - name: Check the layout (warnings only)
+        if: steps.pick.outputs.report != 'none'
+        continue-on-error: true
+        run: |
+          pip install playwright
+          python check_layout.py index.html
 
       - name: Save to the archive and get the page ready
         if: steps.pick.outputs.report != 'none'
