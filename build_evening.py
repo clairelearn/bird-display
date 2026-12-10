@@ -23,7 +23,7 @@ import numpy as np
 import soundfile as sf
 
 # ---------------- Settings ----------------
-STATION_ID = "29318"            # BirdNET-Pi - bedminster (shares sound clips)
+STATION_ID = "12114"            # BirdNET-Pi - PaulBris01, same station as build_dawn.py
 PLACE = "Bedminster"
 LAT, LON = 51.44, -2.60
 DAY_ENDS = time(20, 0)
@@ -173,7 +173,14 @@ def real_data(day):
     clips = {}
     def clip_for(name):
         if name not in clips:
-            clips[name] = best_clip(dets, name)
+            clip = best_clip(dets, name)
+            if clip is None:
+                # No usable recording: still show the bird, just without a waveform.
+                d = max((d for d in dets if d["species"]["commonName"] == name),
+                        key=lambda d: d["confidence"])
+                clip = {"name": name, "latin": d["species"]["scientificName"], "when": d["when"],
+                        "clarity": float("-inf"), "env": None}
+            clips[name] = clip
         return clips[name]
 
     chosen, used = [], set()
@@ -303,7 +310,11 @@ def render(rep):
         else:
             detail = f'heard {b["count"]} time{"s" if b["count"] != 1 else ""} today'
         svg.append(f'<text x="30" y="{y0 + 76}" font-size="12.5" fill="{INK}"><tspan font-family="Space Mono, monospace" font-weight="700">{b["when"]:%H:%M}</tspan> · {detail}</text>')
-        svg.append(carved_wave(b["env"], colour, wave_x, mid, wave_w, row_h / 2 - 8, rnd, f"w{i}"))
+        if b["env"]:
+            svg.append(carved_wave(b["env"], colour, wave_x, mid, wave_w, row_h / 2 - 8, rnd, f"w{i}"))
+        else:
+            svg.append(f'<line x1="{wave_x - 6}" y1="{mid}" x2="{wave_x + wave_w + 6}" y2="{mid}" stroke="{colour}" stroke-width="2" stroke-dasharray="3 6"/>')
+            svg.append(f'<text x="{wave_x + wave_w / 2}" y="{mid - 10}" font-size="12" font-style="italic" text-anchor="middle" fill="{INK}">no recording shared</text>')
     if not rep["birds"]:
         svg.append(f'<text x="400" y="230" font-family="{serif}" font-weight="800" font-size="30" text-anchor="middle" fill="{INK}">A quiet day. No clear voices to draw.</text>')
 
