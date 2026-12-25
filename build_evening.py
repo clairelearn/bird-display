@@ -23,9 +23,9 @@ import numpy as np
 import soundfile as sf
 
 # ---------------- Settings ----------------
-STATION_ID = "12114"            # BirdNET-Pi - PaulBris01, same station as build_dawn.py
-PLACE = "Bedminster"
-LAT, LON = 51.44, -2.60
+STATION_ID = "29832"            # BirdNET-Pi - Kniveton, Derbyshire, same station as build_dawn.py
+PLACE = "Kniveton"
+LAT, LON = 53.05, -1.69
 DAY_ENDS = time(20, 0)
 MIN_CONFIDENCE = 0.7
 RARE_CONFIDENCE = 0.95          # birds seldom heard here need to be this sure, to weed out mishearings

@@ -21,9 +21,9 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 # ---------------- Settings ----------------
-STATION_ID = "12114"            # BirdNET-Pi - PaulBris01
-PLACE = "Bedminster"
-LAT, LON = 51.44, -2.60
+STATION_ID = "29832"            # BirdNET-Pi - Kniveton, Derbyshire
+PLACE = "Kniveton"
+LAT, LON = 53.05, -1.69
 MORNING_ENDS = time(8, 0)
 MIN_CONFIDENCE = 0.7
 RARE_CONFIDENCE = 0.95          # birds seldom heard here need to be this sure, to weed out mishearings
