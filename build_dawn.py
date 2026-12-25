@@ -37,9 +37,12 @@ UK = ZoneInfo("Europe/London")
 INK, PAPER, RED, YELLOW, BLUE, GREEN = "#1b1b1b", "#f2efe6", "#b5302a", "#e6b92e", "#24508f", "#3e6e3a"
 
 DROP_PREFIXES = ("Eurasian ", "Common ", "European ", "Northern ")
+SHORT_NAMES = {"Ring-necked Pheasant": "Pheasant"}   # too long for the lists
 
 
 def short_name(name):
+    if name in SHORT_NAMES:
+        return SHORT_NAMES[name]
     for p in DROP_PREFIXES:
         if name.startswith(p):
             return name[len(p):]
